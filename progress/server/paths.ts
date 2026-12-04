@@ -28,7 +28,9 @@ export function hasGitEntry(directory: string): boolean {
 export function findRoot(cwd: string): string {
   let directory = resolve(cwd);
   while (true) {
-    if (hasGitEntry(directory)) return directory;
+    // A bot's shared folder owns its dashboard even if an ancestor (such as a
+    // dotfiles repo in ~) has a .git entry, or cwd is a subfolder inside it.
+    if (isBotDirectory(directory) || hasGitEntry(directory)) return directory;
     const parent = dirname(directory);
     if (parent === directory) return resolve(cwd);
     directory = parent;

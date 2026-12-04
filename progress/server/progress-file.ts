@@ -114,10 +114,11 @@ export async function readSessions(at: Pick<DashboardAt, "root" | "workspace">, 
   const base = workspaceView(parsed, at.workspace);
   const bySession = new Map<string, ParsedLine[]>();
   for (const line of base.shown.events) {
-    if (!line.event.by) continue;
-    const events = bySession.get(line.event.by);
+    const owner = sessionOf(line.event);
+    if (!owner) continue;
+    const events = bySession.get(owner);
     if (events) events.push(line);
-    else bySession.set(line.event.by, [line]);
+    else bySession.set(owner, [line]);
   }
   return [...bySession]
     .map(([agentId]) => {
@@ -218,7 +219,8 @@ export function compactRepeated(text: string, event: ProgressEvent, sessionScope
       continue;
     }
     // In a bot's shared workspace, another chat's line isn't this chat's to replace.
-    if (sessionScoped && event.by && earlier.by !== event.by) continue;
+    const owner = sessionOf(event);
+    if (sessionScoped && owner && sessionOf(earlier) !== owner) continue;
     const earlierKey = repeatKey(earlier);
     if (earlierKey === null) return null;
     if (earlierKey !== key) {
@@ -280,10 +282,19 @@ function folderRunLeftBehind(folderEvents: ParsedLine[], forks: Map<WorkspaceId,
   return carriedOn || (finished && forks.size > 0);
 }
 
+// The chat session an event belongs to: the parent chat for a subagent in a
+// bot's shared workspace, otherwise the agent that wrote it.
+function sessionOf(event: ProgressEvent): string | undefined {
+  return event.sid ?? event.by;
+}
+
 // In a bot's shared workspace, one chat's events. `session` null is the
 // terminal with no PASEO_AGENT_ID, so it can't show some chat's events.
 function sessionView(base: Views, session: string | null): Views {
-  const keep = ({ event }: ParsedLine) => (session ? event.by === session : !event.by);
+  const keep = ({ event }: ParsedLine) => {
+    const owner = sessionOf(event);
+    return session ? owner === session : !owner;
+  };
   return {
     shown: { events: base.shown.events.filter(keep), issues: base.shown.issues },
     buildsOn: { events: base.buildsOn.events.filter(keep), issues: base.buildsOn.issues },

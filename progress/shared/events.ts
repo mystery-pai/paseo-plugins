@@ -17,9 +17,17 @@ export type TicketStatus = z.infer<typeof ticketStatusSchema>;
 const text = z.string().trim().min(1);
 const minutes = z.number().int().positive().max(100_000);
 // `by` is the Paseo agent that wrote the event, absent when run outside Paseo.
-// An older plugin's z.object strips `ws` and reads every event as the folder's,
-// so the version stays 1.
-const base = { v: z.literal(EVENT_VERSION), ts: z.iso.datetime(), by: text.optional(), ws: workspaceIdSchema.optional() };
+// `sid` names the parent chat session when a subagent in a bot's shared
+// workspace records progress on the parent's run.
+// An older plugin's z.object strips `ws`/`sid` and reads every event as the
+// folder's, so the version stays 1.
+const base = {
+  v: z.literal(EVENT_VERSION),
+  ts: z.iso.datetime(),
+  by: text.optional(),
+  sid: text.optional(),
+  ws: workspaceIdSchema.optional(),
+};
 
 export const questionOptionSchema = z.object({
   letter: z.string().regex(/^[A-Z]$/),
@@ -166,7 +174,7 @@ type TicketUpdate = Extract<ProgressEvent, { type: "ticket.update" }>;
 // A ticket.update that only reports progress.
 export function isProgressReport(event: ProgressEvent): event is TicketUpdate {
   if (event.type !== "ticket.update") return false;
-  const fields = Object.entries(event).filter(([key, value]) => value !== undefined && !["v", "ts", "ws", "by", "type", "id"].includes(key));
+  const fields = Object.entries(event).filter(([key, value]) => value !== undefined && !["v", "ts", "ws", "by", "sid", "type", "id"].includes(key));
   return fields.length > 0 && fields.every(([key]) => (PROGRESS_FIELDS as readonly string[]).includes(key));
 }
 

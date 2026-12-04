@@ -14,7 +14,7 @@ import { AnswerQueue } from "./answers.ts";
 import { runCli } from "./cli.ts";
 import { handleGetDashboard, handleMarkPanelOpened } from "./dashboard.ts";
 import { handlePreviewDeliverable } from "./open.ts";
-import { panelDashboardAt } from "./paths.ts";
+import { findRoot, panelDashboardAt } from "./paths.ts";
 import { compactRepeated, outsideDirectory, readProgress, readSessions } from "./progress-file.ts";
 
 const context = { paseo: {} as PluginHandlerContext["paseo"] };
@@ -222,4 +222,66 @@ test("an ordinary workspace is not session-scoped and lists no sessions", async 
   assert.equal(result.activeAgentId, undefined);
   assert.equal(result.dashboard.run?.title, "Run");
   assert.deepEqual(await readSessions({ root: directory, workspace: WS }), []);
+});
+
+test("a subagent in a bot folder updates its parent chat's run without creating a second session", async (t) => {
+  const f = await botFolder(t);
+  assert.equal(await f.run("chat-a", "start", "Run A"), 0);
+  assert.equal(await f.run("chat-a", "ticket", "add", "Ticket 01: A", "--estimate", "30"), 0);
+  assert.equal(await f.run("chat-b", "start", "Run B"), 0);
+
+  const subUpdate = await runCli(["ticket", "update", "T01", "--status", "working", "--stage", "Build"], {
+    cwd: f.directory,
+    now: () => new Date(T0 + 60_000),
+    out: () => {},
+    agentId: "sub-a1",
+    parentAgentId: "chat-a",
+    workspace: WS,
+  });
+  assert.equal(subUpdate, 0);
+
+  const subAsk = await runCli(["question", "ask", "Pick format", "JSON or CSV?", "--option", "A=JSON | Structured", "--recommend", "A"], {
+    cwd: f.directory,
+    now: () => new Date(T0 + 120_000),
+    out: () => {},
+    agentId: "sub-a1",
+    parentAgentId: "chat-a",
+    workspace: WS,
+  });
+  assert.equal(subAsk, 0);
+
+  const a = await f.dashboard("chat-a");
+  assert.equal(a.dashboard.tickets[0]?.status, "working");
+  assert.equal(a.dashboard.tickets[0]?.stage, "Build");
+  assert.equal(a.dashboard.questions.open[0]?.agentId, "sub-a1", "answers still route back to the subagent that asked");
+  assert.deepEqual(
+    (await readSessions({ root: f.directory, workspace: WS })).map((s) => s.agentId),
+    ["chat-a", "chat-b"],
+    "subagent does not split into a separate session chip",
+  );
+  assert.equal((await f.dashboard("chat-b")).dashboard.tickets.length, 0);
+});
+
+test("a bot folder stays session-scoped even inside an ancestor git repo or from a subfolder", async (t) => {
+  const base = await mkdtemp(join(tmpdir(), "progress-bot-dotfiles-"));
+  const botDir = join(base, "plugin-data", "paseo-bots", "shared", "Bots", "bot-dot");
+  const subDir = join(botDir, "notes");
+  await mkdir(subDir, { recursive: true });
+  t.after(() => Promise.all([base, outsideDirectory(botDir)].map((path) => rm(path, { recursive: true, force: true }))));
+  // Simulate a dotfiles git repository rooted in ~ above ~/.paseo.
+  await promisify(execFile)("git", ["init", "-q"], { cwd: base });
+
+  assert.equal(findRoot(botDir), botDir);
+  assert.equal(findRoot(subDir), botDir);
+
+  assert.equal(await runCli(["start", "Run A"], { cwd: botDir, now: () => new Date(T0), out: () => {}, agentId: "A", workspace: WS }), 0);
+  assert.equal(await runCli(["start", "Run B"], { cwd: subDir, now: () => new Date(T0 + 1000), out: () => {}, agentId: "B", workspace: WS }), 0);
+
+  const a = await handleGetDashboard({ workspaceId: WS, workspaceDirectory: botDir, agentId: "A" }, context);
+  const b = await handleGetDashboard({ workspaceId: WS, workspaceDirectory: subDir, agentId: "B" }, context);
+  assert.ok("dashboard" in a && "dashboard" in b);
+  assert.equal(a.sessionScoped, true);
+  assert.equal(a.dashboard.run?.title, "Run A");
+  assert.equal(b.sessionScoped, true);
+  assert.equal(b.dashboard.run?.title, "Run B");
 });

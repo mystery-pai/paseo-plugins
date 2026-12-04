@@ -25,6 +25,8 @@ export interface CliOptions {
   out?: (line: string) => void;
   // The Paseo agent running the command, recorded on each event it writes.
   agentId?: string;
+  // The parent chat when a subagent in a bot's shared workspace runs a command.
+  parentAgentId?: string;
   agentCwd?: string;
   workspace: WorkspaceId | null;
 }
@@ -53,10 +55,10 @@ interface Command {
 
 const USAGE_NAME = "paseo-progress";
 
-// A bot's shared workspace keeps its chats apart by the agent that wrote each
-// event; every other worktree keeps one dashboard.
-function atFor(root: string, workspace: WorkspaceId | null, agentId: string | undefined): DashboardAt {
-  return { root, workspace, session: isBotDirectory(root) ? agentId?.trim() || null : null };
+// A bot's shared workspace keeps its chats apart by session (parent chat for a
+// subagent, or the agent itself); every other worktree keeps one dashboard.
+function atFor(root: string, workspace: WorkspaceId | null, agentId: string | undefined, parentAgentId: string | undefined): DashboardAt {
+  return { root, workspace, session: isBotDirectory(root) ? parentAgentId?.trim() || agentId?.trim() || null : null };
 }
 
 function modeLine(mode: QuestionMode): string {
@@ -667,7 +669,7 @@ export async function runCli(argv: string[], options: CliOptions): Promise<numbe
       return 0;
     }
     if (first === "show") {
-      const at = atFor(progressRoot(options.cwd, options.agentCwd), options.workspace, options.agentId);
+      const at = atFor(progressRoot(options.cwd, options.agentCwd), options.workspace, options.agentId, options.parentAgentId);
       const { dashboard } = await readProgress(at, now());
       const added = addedByOthersText(addedByOthers(await readLatestRun(at), dashboard, options.agentId), dashboard);
       out(`Worktree: ${at.root}\n${modeLine(await readQuestionMode())}\n\n${dashboardText(dashboard, now().getTime())}${added}`);
@@ -697,8 +699,13 @@ export async function runCli(argv: string[], options: CliOptions): Promise<numbe
     }
     const root = progressRoot(options.cwd, options.agentCwd);
     const mode = await readQuestionMode();
+    const at = atFor(root, options.workspace, options.agentId, options.parentAgentId);
+    const sid =
+      isBotDirectory(root) && options.parentAgentId?.trim() && options.parentAgentId.trim() !== options.agentId?.trim()
+        ? options.parentAgentId.trim()
+        : undefined;
     const message = await appendProgress(
-      atFor(root, options.workspace, options.agentId),
+      at,
       now,
       (state) => {
         const finished = state.dashboard.run?.finished;
@@ -715,7 +722,7 @@ export async function runCli(argv: string[], options: CliOptions): Promise<numbe
           now: now(),
         });
         const added = command === commands.start ? "" : addedByOthersText(addedByOthers(state.events, state.dashboard, options.agentId), state.dashboard);
-        return { event: { ...event, by: options.agentId }, result: `${summary}${added}` };
+        return { event: { ...event, by: options.agentId, ...(sid ? { sid } : {}) }, result: `${summary}${added}` };
       },
       (run) => saveRunCopy(root, run),
     );
@@ -743,6 +750,7 @@ if (isMain()) {
   runCli(process.argv.slice(2), {
     cwd: process.cwd(),
     agentId: process.env.PASEO_AGENT_ID || undefined,
+    parentAgentId: process.env.PASEO_PARENT_AGENT_ID || undefined,
     agentCwd: process.env.PASEO_AGENT_CWD || undefined,
     workspace: parseWorkspaceId(process.env.PASEO_WORKSPACE_ID),
   }).then(

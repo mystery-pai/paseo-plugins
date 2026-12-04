@@ -21,7 +21,13 @@ function agentTool<Input extends z.ZodType>(
 
 async function run(args: string[], { agent }: AgentToolContext): Promise<AgentToolResult> {
   const lines: string[] = [];
-  const code = await runCli(args, { cwd: agent.cwd, agentId: agent.id, workspace: parseWorkspaceId(agent.workspaceId), out: (line) => lines.push(line) });
+  const code = await runCli(args, {
+    cwd: agent.cwd,
+    agentId: agent.id,
+    parentAgentId: agent.parentAgentId ?? undefined,
+    workspace: parseWorkspaceId(agent.workspaceId),
+    out: (line) => lines.push(line),
+  });
   return { text: lines.join("\n"), isError: code !== 0 };
 }
 
