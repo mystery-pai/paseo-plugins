@@ -24,12 +24,14 @@ export function WriteUp({
   source,
   workspaceId,
   workspaceDirectory,
+  agentId,
   onOpen,
 }: {
   colors: Colors;
   source: Attachment;
   workspaceId: string;
   workspaceDirectory: string;
+  agentId?: string;
   onOpen(attachment: Attachment, group: Attachment[]): void;
 }) {
   const { messages: m } = useProgressLanguage();
@@ -37,8 +39,8 @@ export function WriteUp({
   const readable = Boolean(source.path && previewKind(source.path) === "text");
   // The same query as the preview dialog, so opening the file after reading here is instant.
   const preview = useQuery({
-    queryKey: ["progress", "preview", workspaceId, source.ref, source.path],
-    queryFn: () => fetchPreview({ workspaceId, workspaceDirectory, ref: source.ref }),
+    queryKey: ["progress", "preview", workspaceId, source.ref, source.path, ...(agentId ? [agentId] : [])],
+    queryFn: () => fetchPreview({ workspaceId, workspaceDirectory, ref: source.ref, ...(agentId ? { agentId } : {}) }),
     staleTime: 30_000,
     enabled: readable,
   });

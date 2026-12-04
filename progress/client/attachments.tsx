@@ -36,11 +36,13 @@ export function absolutePath(path: string, root: string): string {
 export function useAttachmentOpener({
   workspaceId,
   workspaceDirectory,
+  agentId,
   navigation,
   onPreview,
 }: {
   workspaceId: string;
   workspaceDirectory: string;
+  agentId?: string;
   navigation?: Navigation;
   onPreview?(attachment: Attachment): void;
 }) {
@@ -57,7 +59,7 @@ export function useAttachmentOpener({
   }
   async function openOnHost(attachment: Attachment) {
     try {
-      await openOnHostRpc({ workspaceId, workspaceDirectory, ref: attachment.ref });
+      await openOnHostRpc({ workspaceId, workspaceDirectory, ref: attachment.ref, ...(agentId ? { agentId } : {}) });
       toast.show(m.opened(attachment.title), { variant: "success" });
     } catch (error) {
       await copyPath(attachment, `${errorText(error, m.openFailure)}. `);

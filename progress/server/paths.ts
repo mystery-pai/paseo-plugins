@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { isBotDirectory } from "../shared/bot-scope.ts";
 import { parseWorkspaceId, type WorkspaceId } from "../shared/workspace.ts";
 
 // Whether a path from relative(root, target) leaves the root. "..notes" is a
@@ -49,8 +50,15 @@ export function progressRoot(cwd: string, agentCwd: string | undefined): string 
 export interface DashboardAt {
   root: string;
   workspace: WorkspaceId | null;
+  // Which chat in a bot's shared workspace this is; null everywhere else.
+  session?: string | null;
 }
 
-export function panelDashboardAt(input: { workspaceId: string; workspaceDirectory: string }): DashboardAt {
-  return { root: findRoot(input.workspaceDirectory), workspace: parseWorkspaceId(input.workspaceId) };
+export function panelDashboardAt(input: { workspaceId: string; workspaceDirectory: string; agentId?: string }): DashboardAt {
+  const root = findRoot(input.workspaceDirectory);
+  return {
+    root,
+    workspace: parseWorkspaceId(input.workspaceId),
+    session: isBotDirectory(root) ? input.agentId?.trim() || null : null,
+  };
 }

@@ -185,18 +185,24 @@ export async function readDeliverablePiece(at: DashboardAt, id: string, offset: 
   }
 }
 
-export async function handlePreviewDeliverable(input: { workspaceId: string; workspaceDirectory: string; ref: string }, _context: PluginHandlerContext) {
+export async function handlePreviewDeliverable(
+  input: { workspaceId: string; workspaceDirectory: string; ref: string; agentId?: string },
+  _context: PluginHandlerContext,
+) {
   return previewDeliverable(panelDashboardAt(input), input.ref);
 }
 
 export async function handleReadDeliverablePiece(
-  input: { workspaceId: string; workspaceDirectory: string; ref: string; offset: number },
+  input: { workspaceId: string; workspaceDirectory: string; ref: string; offset: number; agentId?: string },
   _context: PluginHandlerContext,
 ) {
   return readDeliverablePiece(panelDashboardAt(input), input.ref, input.offset);
 }
 
-export async function handleOpenDeliverable(input: { workspaceId: string; workspaceDirectory: string; ref: string }, _context: PluginHandlerContext) {
+export async function handleOpenDeliverable(
+  input: { workspaceId: string; workspaceDirectory: string; ref: string; agentId?: string },
+  _context: PluginHandlerContext,
+) {
   return openDeliverable(panelDashboardAt(input), input.ref, hostOpener(process.platform, process.env));
 }
 

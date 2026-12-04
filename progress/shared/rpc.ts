@@ -4,6 +4,19 @@ import { answerSchema, type SendResult } from "./answers.ts";
 import type { Dashboard } from "./dashboard.ts";
 import type { WhatsNew } from "./whats-new.ts";
 
+// One chat in a bot's shared workspace, as the panel's session switcher lists it.
+export type SessionSummary = {
+  agentId: string;
+  title: string | null;
+  subtitle?: string;
+  updatedAt: string | null;
+  finished: boolean;
+  openQuestions: number;
+  stuck: number;
+  done: number;
+  total: number;
+};
+
 // `panelOpened`: the Progress panel has been opened for this worktree before.
 // `root`: the worktree root the file was read from, which stored paths are
 // relative to. It can sit above the workspace directory.
@@ -20,6 +33,10 @@ export type DashboardResult = {
   inRepo: boolean;
   root: string;
   version: string;
+  // A bot's shared workspace shows one chat at a time; both are absent elsewhere.
+  sessionScoped?: boolean;
+  activeAgentId?: string | null;
+  sessions?: SessionSummary[];
 };
 
 export const getDashboard = defineRpc({
@@ -29,6 +46,8 @@ export const getDashboard = defineRpc({
     workspaceDirectory: z.string().min(1),
     // The version the caller already has; if it's current, the reply is `unchanged`.
     since: z.string().optional(),
+    // The chat in a bot's shared workspace. Ignored elsewhere.
+    agentId: z.string().min(1).optional(),
   }),
   output: z.custom<DashboardResult | { unchanged: true; version: string }>(),
 });
@@ -41,6 +60,7 @@ export const getAttention = defineRpc({
   input: z.object({
     workspaceId: z.string().min(1),
     workspaceDirectory: z.string().min(1),
+    agentId: z.string().min(1).optional(),
   }),
   output: z.custom<AttentionResult>(),
 });
@@ -51,6 +71,8 @@ const answerTarget = z.object({
   questionId: z.string().min(1),
   // Tells the question from one an earlier run asked.
   askedAt: z.string().min(1),
+  // Which chat in a bot's shared workspace asked it.
+  agentId: z.string().min(1).optional(),
 });
 
 // Answers an open question: the agent that asked gets it, now or when its turn ends.
@@ -74,6 +96,8 @@ export const markPanelOpened = defineRpc({
   input: z.object({
     workspaceId: z.string().min(1),
     workspaceDirectory: z.string().min(1),
+    // The chat in a bot's shared workspace. Ignored elsewhere.
+    agentId: z.string().min(1).optional(),
   }),
   output: z.object({}),
 });
@@ -168,6 +192,7 @@ export const openDeliverable = defineRpc({
     workspaceDirectory: z.string().min(1),
     // A deliverable ("D3") or a question attachment ("Q7.2").
     ref: z.string().min(1),
+    agentId: z.string().min(1).optional(),
   }),
   output: z.object({ opened: z.string() }),
 });
@@ -189,6 +214,7 @@ export const previewDeliverable = defineRpc({
     workspaceDirectory: z.string().min(1),
     // A deliverable ("D3") or a question attachment ("Q7.2").
     ref: z.string().min(1),
+    agentId: z.string().min(1).optional(),
   }),
   output: z.discriminatedUnion("kind", [
     z.object({ kind: z.literal("image"), dataUri: z.string(), bytes: z.number() }),
@@ -208,6 +234,7 @@ export const readDeliverablePiece = defineRpc({
     workspaceDirectory: z.string().min(1),
     ref: z.string().min(1),
     offset: z.number().int().min(0),
+    agentId: z.string().min(1).optional(),
   }),
   output: z.object({ data: z.string(), bytes: z.number() }),
 });

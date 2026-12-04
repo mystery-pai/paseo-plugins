@@ -6,9 +6,10 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { isSettled, type Dashboard, type NextIds, type Ticket } from "../shared/dashboard.ts";
 import { DELIVERABLE_KINDS, PROGRESS_FIELDS, TICKET_STATUSES, type FileLink, type ProgressEvent } from "../shared/events.ts";
+import { isBotDirectory } from "../shared/bot-scope.ts";
 import { QUESTION_MODE_RULES, type QuestionMode } from "../shared/question-modes.ts";
 import { appendProgress, InvalidEvent, readLatestRun, readProgress, type EventDraft } from "./progress-file.ts";
-import { outside, progressRoot } from "./paths.ts";
+import { type DashboardAt, outside, progressRoot } from "./paths.ts";
 import { installLauncher } from "./launcher.ts";
 import { saveRunCopy } from "./store.ts";
 import { readQuestionMode } from "./question-mode.ts";
@@ -51,6 +52,12 @@ interface Command {
 }
 
 const USAGE_NAME = "paseo-progress";
+
+// A bot's shared workspace keeps its chats apart by the agent that wrote each
+// event; every other worktree keeps one dashboard.
+function atFor(root: string, workspace: WorkspaceId | null, agentId: string | undefined): DashboardAt {
+  return { root, workspace, session: isBotDirectory(root) ? agentId?.trim() || null : null };
+}
 
 function modeLine(mode: QuestionMode): string {
   return `Question mode: ${QUESTION_MODE_RULES[mode].label}, set by the user in Paseo's Settings. For each question, do what "question ask" prints.`;
@@ -660,7 +667,7 @@ export async function runCli(argv: string[], options: CliOptions): Promise<numbe
       return 0;
     }
     if (first === "show") {
-      const at = { root: progressRoot(options.cwd, options.agentCwd), workspace: options.workspace };
+      const at = atFor(progressRoot(options.cwd, options.agentCwd), options.workspace, options.agentId);
       const { dashboard } = await readProgress(at, now());
       const added = addedByOthersText(addedByOthers(await readLatestRun(at), dashboard, options.agentId), dashboard);
       out(`Worktree: ${at.root}\n${modeLine(await readQuestionMode())}\n\n${dashboardText(dashboard, now().getTime())}${added}`);
@@ -691,7 +698,7 @@ export async function runCli(argv: string[], options: CliOptions): Promise<numbe
     const root = progressRoot(options.cwd, options.agentCwd);
     const mode = await readQuestionMode();
     const message = await appendProgress(
-      { root, workspace: options.workspace },
+      atFor(root, options.workspace, options.agentId),
       now,
       (state) => {
         const finished = state.dashboard.run?.finished;

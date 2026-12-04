@@ -9,6 +9,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { type Answer, answerMessage, answerSchema, type AnswerState, ANSWER_STATES, type GivenAnswer, sameAnswer, type SendResult } from "../shared/answers.ts";
+import { isBotDirectory } from "../shared/bot-scope.ts";
 import type { Dashboard, Question } from "../shared/dashboard.ts";
 import type { answerSettings } from "../shared/settings.ts";
 import { parseWorkspaceId } from "../shared/workspace.ts";
@@ -33,15 +34,17 @@ const savedSchema = z.strictObject({
   askedAt: z.string(),
   answer: answerSchema,
   state: z.enum(ANSWER_STATES),
+  // The chat in a bot's shared workspace that asked; absent in older files.
+  session: z.string().optional(),
 });
 type Saved = z.infer<typeof savedSchema>;
 type Entry = Saved & { agentId?: string };
 
-function toSaved({ root, workspaceId, questionId, askedAt, answer, state }: Entry): Saved {
-  return { root, workspaceId, questionId, askedAt, answer, state };
+function toSaved({ root, workspaceId, questionId, askedAt, answer, state, session }: Entry): Saved {
+  return { root, workspaceId, questionId, askedAt, answer, state, session };
 }
 
-export type AnswerTarget = { workspaceId: string; workspaceDirectory: string; questionId: string; askedAt: string };
+export type AnswerTarget = { workspaceId: string; workspaceDirectory: string; questionId: string; askedAt: string; agentId?: string };
 
 export class AnswerQueue {
   private entries: Entry[] = [];
@@ -79,6 +82,7 @@ export class AnswerQueue {
         answer,
         state: "queued",
         agentId: question.agentId,
+        session: at.session ?? undefined,
       };
       this.entries = [...this.entries.filter((other) => other !== before), entry];
       const result = await this.deliver([entry], now || (await this.whenWorking()) === "now" ? "press-now" : "press");
@@ -135,7 +139,12 @@ export class AnswerQueue {
 
   private find(at: DashboardAt, { questionId, askedAt }: Pick<AnswerTarget, "questionId" | "askedAt">): Entry | undefined {
     return this.entries.find(
-      (entry) => entry.root === at.root && parseWorkspaceId(entry.workspaceId) === at.workspace && entry.questionId === questionId && entry.askedAt === askedAt,
+      (entry) =>
+        entry.root === at.root &&
+        parseWorkspaceId(entry.workspaceId) === at.workspace &&
+        (entry.session ?? null) === (at.session ?? null) &&
+        entry.questionId === questionId &&
+        entry.askedAt === askedAt,
     );
   }
 
@@ -190,7 +199,11 @@ export class AnswerQueue {
   private async load(): Promise<void> {
     try {
       const saved = z.array(savedSchema).parse(JSON.parse(await readFile(join(stateRoot(this.home), FILE_NAME), "utf8")));
-      this.entries = saved.map((entry) => (entry.state === "queued" ? { ...entry, state: "held" } : entry));
+      this.entries = saved
+        // A queued answer from before chats were told apart can't be routed to
+        // its chat, so it is dropped rather than sent to another one.
+        .filter((entry) => !(isBotDirectory(entry.root) && !entry.session))
+        .map((entry) => (entry.state === "queued" ? { ...entry, state: "held" } : entry));
     } catch {
       this.entries = [];
     }
@@ -216,8 +229,8 @@ function nextStep({ status, pendingPermissions }: Pick<AgentHandle, "status" | "
   return trigger === "turn-canceled" || status === "closed" ? "held" : "send";
 }
 
-function entryAt(entry: Pick<Entry, "root" | "workspaceId">): DashboardAt {
-  return { root: entry.root, workspace: parseWorkspaceId(entry.workspaceId) };
+function entryAt(entry: Pick<Entry, "root" | "workspaceId" | "session">): DashboardAt {
+  return { root: entry.root, workspace: parseWorkspaceId(entry.workspaceId), session: entry.session ?? null };
 }
 
 async function openQuestion(at: DashboardAt, { questionId, askedAt }: Pick<AnswerTarget, "questionId" | "askedAt">): Promise<Question | undefined> {

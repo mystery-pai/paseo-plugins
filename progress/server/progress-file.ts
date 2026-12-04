@@ -8,12 +8,15 @@ import {
   latestRun,
   parseProgress,
   reduceProgress,
+  isFinished,
   type Dashboard,
   type FileIssue,
   type NextIds,
   type ParsedLine,
 } from "../shared/dashboard.ts";
+import { isBotDirectory } from "../shared/bot-scope.ts";
 import { EVENT_VERSION, eventSchema, isProgressReport, PANEL_OPENED_NAME, PROGRESS_FILE_NAME, repeatKey, type ProgressEvent } from "../shared/events.ts";
+import type { SessionSummary } from "../shared/rpc.ts";
 import type { WorkspaceId } from "../shared/workspace.ts";
 import { withLock } from "./lock.ts";
 import type { DashboardAt } from "./paths.ts";
@@ -73,7 +76,7 @@ function findStore(root: string, home = homedir()): Store {
 // The file grows, or a repeated report replaces it (see `compactRepeated`), and
 // the panel and pills read it every few seconds.
 const parsedFiles = new Map<string, { size: number; mtimeMs: number; ctimeMs: number; ino: number; parsed: ParsedFile }>();
-const views = new WeakMap<ParsedFile, Map<WorkspaceId | null, Views>>();
+const views = new WeakMap<ParsedFile, Map<string, Views>>();
 const dashboards = new WeakMap<View, { dashboard: Dashboard; from: number; until: number }>();
 
 // The dashboard at `now`, for the panel, the pills and `show`. Repeated reads
@@ -84,24 +87,68 @@ export async function readProgress(at: DashboardAt, now = new Date()): Promise<P
   const store = findStore(at.root);
   const file = join(store.shown, PROGRESS_FILE_NAME);
   const parsed = await readParsed(store.directory);
-  const panelOpened = await exists(join(store.directory, PANEL_OPENED_NAME));
+  const panelOpened = await exists(join(store.directory, panelOpenedFileName(at)));
   if (parsed === null) return { configured: false, dashboard: EMPTY_DASHBOARD, panelOpened, file };
-  const { shown } = viewOf(parsed, at.workspace);
-  let cached = dashboards.get(shown);
-  // A backwards clock jump must also re-evaluate stale/overdue state.
-  if (!cached || now.getTime() < cached.from || now.getTime() >= cached.until) {
-    const { dashboard, validUntil } = reduceProgress(shown, now);
-    cached = { dashboard, from: now.getTime(), until: validUntil };
-    dashboards.set(shown, cached);
-  }
-  const configured = shown.events.length > 0 || shown.issues.length > 0 || parsed.events.length === 0;
-  return { configured, dashboard: cached.dashboard, panelOpened, file };
+  const { shown } = viewOf(parsed, at);
+  const dashboard = reduceCached(shown, now);
+  // In a bot's shared workspace every chat reads the same file, so one chat
+  // with no events is empty even when other chats have written some.
+  const configured = isBotDirectory(at.root)
+    ? shown.events.length > 0 || parsed.events.length === 0
+    : shown.events.length > 0 || shown.issues.length > 0 || parsed.events.length === 0;
+  return { configured, dashboard, panelOpened, file };
 }
 
 // The events of the latest run, oldest first.
 export async function readLatestRun(at: DashboardAt): Promise<ProgressEvent[]> {
   const parsed = await readParsed(findStore(at.root).directory);
-  return latestRun(parsed ? viewOf(parsed, at.workspace).shown.events : []).map(({ event }) => event);
+  return latestRun(parsed ? viewOf(parsed, at).shown.events : []).map(({ event }) => event);
+}
+
+// The chats that have written progress in a bot's shared workspace, newest
+// activity first. Empty for every other workspace, which is not session-scoped.
+export async function readSessions(at: Pick<DashboardAt, "root" | "workspace">, now = new Date()): Promise<SessionSummary[]> {
+  if (!isBotDirectory(at.root)) return [];
+  const parsed = await readParsed(findStore(at.root).directory);
+  if (parsed === null) return [];
+  const base = workspaceView(parsed, at.workspace);
+  const bySession = new Map<string, ParsedLine[]>();
+  for (const line of base.shown.events) {
+    if (!line.event.by) continue;
+    const events = bySession.get(line.event.by);
+    if (events) events.push(line);
+    else bySession.set(line.event.by, [line]);
+  }
+  return [...bySession]
+    .map(([agentId]) => {
+      const view = viewOf(parsed, { root: at.root, workspace: at.workspace, session: agentId });
+      const dashboard = reduceCached(view.shown, now);
+      const summary: SessionSummary = {
+        agentId,
+        title: dashboard.run?.title ?? null,
+        ...(dashboard.run?.subtitle ? { subtitle: dashboard.run.subtitle } : {}),
+        updatedAt: dashboard.updatedAt ?? null,
+        finished: Boolean(dashboard.run?.finished),
+        openQuestions: dashboard.questions.open.length,
+        stuck: dashboard.stuck.length,
+        done: dashboard.tickets.filter(isFinished).length,
+        total: dashboard.tickets.length,
+      };
+      return summary;
+    })
+    .toSorted((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""));
+}
+
+// The dashboard of a view at `now`, reusing the last one until the file changes
+// or a stale or overdue time passes. A backwards clock jump also re-evaluates.
+function reduceCached(view: View, now: Date): Dashboard {
+  let cached = dashboards.get(view);
+  if (!cached || now.getTime() < cached.from || now.getTime() >= cached.until) {
+    const { dashboard, validUntil } = reduceProgress(view, now);
+    cached = { dashboard, from: now.getTime(), until: validUntil };
+    dashboards.set(view, cached);
+  }
+  return cached.dashboard;
 }
 
 export async function appendProgress<T>(
@@ -115,14 +162,14 @@ export async function appendProgress<T>(
   await makeFolder(directory);
   return withLock(directory, LOCK_NAME, async () => {
     const text = (await readText(directory)) ?? "";
-    const { buildsOn } = workspaceView(parseFile(text), at.workspace);
+    const { buildsOn } = scopedView(parseFile(text), at);
     const { dashboard, nextIds } = reduceProgress(buildsOn, now());
     const { event, result } = write({ dashboard, nextIds, events: latestRun(buildsOn.events).map((line) => line.event) });
     const checked = eventSchema.safeParse({ v: EVENT_VERSION, ts: now().toISOString(), ...withoutUndefined({ ...event, ws: at.workspace ?? undefined }) });
     if (!checked.success) {
       throw new InvalidEvent(checked.error.issues.map((issue) => `${issue.path.join(".") || "value"}: ${issue.message}`).join("; "));
     }
-    const compacted = compactRepeated(text, checked.data);
+    const compacted = compactRepeated(text, checked.data, isBotDirectory(at.root));
     let written: string | null = null;
     if (compacted !== null) {
       // A rename replaces the file whole, so a reader sees the old file or the new one.
@@ -141,7 +188,7 @@ export async function appendProgress<T>(
     }
     if (after) {
       const parsed = parseFile(written);
-      await after(savedRun(parsed, workspaceView(parsed, at.workspace).buildsOn));
+      await after(savedRun(parsed, scopedView(parsed, at).buildsOn));
     }
     return result;
   });
@@ -153,7 +200,7 @@ export async function appendProgress<T>(
 // `repeatKey`), a new one replaces that line. A report keeps any field only
 // the old one set. Other workspaces' lines in between don't count, since they
 // aren't on this one's dashboard. The file as it should be, or null to append.
-export function compactRepeated(text: string, event: ProgressEvent): string | null {
+export function compactRepeated(text: string, event: ProgressEvent, sessionScoped = false): string | null {
   const key = repeatKey(event);
   if (key === null || !text.endsWith("\n")) return null;
   const lines = text.slice(0, -1).split("\n");
@@ -170,6 +217,8 @@ export function compactRepeated(text: string, event: ProgressEvent): string | nu
       if (!event.ws) return null;
       continue;
     }
+    // In a bot's shared workspace, another chat's line isn't this chat's to replace.
+    if (sessionScoped && event.by && earlier.by !== event.by) continue;
     const earlierKey = repeatKey(earlier);
     if (earlierKey === null) return null;
     if (earlierKey !== key) {
@@ -197,8 +246,15 @@ function workspaceOf(line: string): WorkspaceId | undefined {
   }
 }
 
-export async function markPanelOpened(root: string): Promise<void> {
-  await writeFileIn(findStore(root).directory, PANEL_OPENED_NAME, "");
+// A bot's chats each get their own marker, so opening one chat's panel doesn't
+// retire the other chats' "Progress" pills.
+export function panelOpenedFileName(at: Pick<DashboardAt, "root" | "session">): string {
+  if (!isBotDirectory(at.root) || !at.session) return PANEL_OPENED_NAME;
+  return `${PANEL_OPENED_NAME}-${createHash("sha1").update(at.session).digest("hex").slice(0, 12)}`;
+}
+
+export async function markPanelOpened(at: Pick<DashboardAt, "root" | "session">): Promise<void> {
+  await writeFileIn(findStore(at.root).directory, panelOpenedFileName(at), "");
 }
 
 function workspaceView(file: ParsedFile, workspace: WorkspaceId | null): Views {
@@ -224,11 +280,31 @@ function folderRunLeftBehind(folderEvents: ParsedLine[], forks: Map<WorkspaceId,
   return carriedOn || (finished && forks.size > 0);
 }
 
-function viewOf(file: ParsedFile, workspace: WorkspaceId | null): Views {
+// In a bot's shared workspace, one chat's events. `session` null is the
+// terminal with no PASEO_AGENT_ID, so it can't show some chat's events.
+function sessionView(base: Views, session: string | null): Views {
+  const keep = ({ event }: ParsedLine) => (session ? event.by === session : !event.by);
+  return {
+    shown: { events: base.shown.events.filter(keep), issues: base.shown.issues },
+    buildsOn: { events: base.buildsOn.events.filter(keep), issues: base.buildsOn.issues },
+  };
+}
+
+function scopedView(file: ParsedFile, at: DashboardAt): Views {
+  const base = workspaceView(file, at.workspace);
+  return isBotDirectory(at.root) ? sessionView(base, at.session ?? null) : base;
+}
+
+function viewOf(file: ParsedFile, at: DashboardAt): Views {
   let byWorkspace = views.get(file);
   if (!byWorkspace) views.set(file, (byWorkspace = new Map()));
-  let found = byWorkspace.get(workspace);
-  if (!found) byWorkspace.set(workspace, (found = workspaceView(file, workspace)));
+  const bot = isBotDirectory(at.root);
+  const key = bot ? `${at.workspace ?? ""}\0bot\0${at.session ?? ""}` : `${at.workspace ?? ""}\0workspace`;
+  let found = byWorkspace.get(key);
+  if (!found) {
+    found = bot ? sessionView(workspaceView(file, at.workspace), at.session ?? null) : workspaceView(file, at.workspace);
+    byWorkspace.set(key, found);
+  }
   return found;
 }
 

@@ -32,6 +32,8 @@ type PreviewProps = {
   attachment: Attachment;
   workspaceId: string;
   workspaceDirectory: string;
+  // The chat in a bot's shared workspace, so its files don't share a cache.
+  agentId?: string;
   onOpenOnHost(): void;
   onCopyPath(): void;
   onBack?(): void;
@@ -46,6 +48,7 @@ export function PreviewContent({
   attachment,
   workspaceId,
   workspaceDirectory,
+  agentId,
   onOpenOnHost,
   onCopyPath,
   onBack,
@@ -70,26 +73,27 @@ export function PreviewContent({
   const queryClient = useQueryClient();
   const canOpen =
     useQuery({
-      queryKey: ["progress", "can-open", workspaceId],
+      queryKey: ["progress", "can-open", workspaceId, ...(agentId ? [agentId] : [])],
       queryFn: () => checkHost({ workspaceId, workspaceDirectory }),
       staleTime: Infinity,
     }).data?.canOpen === true && isHostOpenable(attachment);
-  const loadingKey = (target: Attachment) => ["progress", "preview-loading", workspaceId, target.ref, target.path];
+  const scope = agentId ? [agentId] : [];
+  const loadingKey = (target: Attachment) => ["progress", "preview-loading", workspaceId, target.ref, target.path, ...scope];
   const previewQuery = (target: Attachment) => ({
-    queryKey: ["progress", "preview", workspaceId, target.ref, target.path],
+    queryKey: ["progress", "preview", workspaceId, target.ref, target.path, ...scope],
     // An image or video's shape is measured here and cached with it, not held in
     // this component: Paseo remounts it when `onLong` flips the host's scrolling,
     // and a remount that forgot the shape fell back to 16:10, flipped `long` back,
     // and so on, so a tall image made the dialog jump between two sizes until closed.
     queryFn: async () => {
-      const data = await fetchPreview({ workspaceId, workspaceDirectory, ref: target.ref });
+      const data = await fetchPreview({ workspaceId, workspaceDirectory, ref: target.ref, ...(agentId ? { agentId } : {}) });
       if (data.kind === "image") return { ...data, ...(await imageSize(data.dataUri)) };
       if (data.kind !== "video" && data.kind !== "pdf") return data;
       queryClient.setQueryData(loadingKey(target), 0);
       const blob = await loadPieces({
         bytes: data.bytes,
         mimeType: data.kind === "video" ? data.mimeType : PDF_MIME_TYPE,
-        readPiece: (offset) => readPiece({ workspaceId, workspaceDirectory, ref: target.ref, offset }),
+        readPiece: (offset) => readPiece({ workspaceId, workspaceDirectory, ref: target.ref, offset, ...(agentId ? { agentId } : {}) }),
         onProgress: (loaded) => queryClient.setQueryData(loadingKey(target), loaded / data.bytes),
       });
       return data.kind === "video" ? { ...data, blob, ratio: await videoRatio(blob) } : { ...data, blob };
@@ -166,7 +170,7 @@ export function PreviewContent({
   // else is measured, and once it's too tall it stays long: Paseo remounting the
   // content when the dialog stops scrolling, an image that fails and shrinks, or a
   // diagram that grows can't flip it back. Kept in the query cache to survive the remount.
-  const longKey = ["progress", "preview-long", workspaceId, attachment.ref, attachment.path];
+  const longKey = ["progress", "preview-long", workspaceId, attachment.ref, attachment.path, ...scope];
   const latched = useQuery({ queryKey: longKey, queryFn: () => false, enabled: false }).data === true;
   const data = preview.data;
   const markdown = data?.kind === "markdown" ? data.markdown : null;

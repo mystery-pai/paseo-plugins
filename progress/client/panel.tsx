@@ -1,4 +1,4 @@
-import { type PluginWorkspacePanelProps, useRpc, useWorkspace } from "@getpaseo/plugin/client";
+import { type PluginWorkspacePanelProps, useAgent, useRpc, useWorkspace } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { DeliverablesList } from "./deliverables";
 import { LauncherBanner, SkillBanner, useToolsState } from "./launcher";
@@ -40,6 +40,10 @@ import { notePanelOpened } from "./panel-opened";
 import { NARROW_MAX, NarrowProvider, useNarrow } from "./narrow";
 import { errorText } from "./errors";
 import { useProgressLanguage } from "./language";
+import { isBotDirectory } from "../shared/bot-scope";
+import { useFocusedAgentId } from "./focused-agent";
+import { clearSelectedSession, useSelectedSession } from "./selected-session";
+import { SessionSwitcher } from "./session-switcher";
 
 type Colors = PluginWorkspacePanelProps["theme"]["colors"];
 
@@ -55,13 +59,30 @@ function WorkspaceProgress({ theme, workspaceId, host, layout, navigation, openS
   const { messages: m } = useProgressLanguage();
   const colors = theme.colors;
   const directory = useWorkspace(workspaceId, (workspace) => workspace.directory);
+  const botScoped = isBotDirectory(directory);
+  const focusedAgentId = useFocusedAgentId(workspaceId);
+  const selectedSession = useSelectedSession(workspaceId);
+  // Switching to another chat tab in the main pane returns the panel to
+  // following the focused chat instead of staying pinned to an earlier pick.
+  const previousFocused = useRef(focusedAgentId);
+  useEffect(() => {
+    if (previousFocused.current === focusedAgentId) return;
+    previousFocused.current = focusedAgentId;
+    if (botScoped && focusedAgentId) clearSelectedSession(workspaceId);
+  }, [botScoped, focusedAgentId, workspaceId]);
   // Paseo marks the workspace running while any of its agents is. Since 0.11 a Claude
   // agent waiting on background subagents counts as idle, so those subagents record
   // progress themselves (see the skill).
-  const agentRunning = useWorkspace(workspaceId, (workspace) => workspace.status === "running") ?? false;
-  const query = useDashboard(host.id, workspaceId, directory);
+  const workspaceRunning = useWorkspace(workspaceId, (workspace) => workspace.status === "running") ?? false;
+  // A bot's chats share one workspace, so the panel follows the focused chat
+  // (or an explicit switcher/pill pick) instead of merging every chat.
+  const targetAgentId = botScoped ? (selectedSession ?? focusedAgentId ?? undefined) : undefined;
+  const query = useDashboard(host.id, workspaceId, directory, targetAgentId);
   const result = query.data ?? null;
-  useMarkPanelOpened(workspaceId, directory, Boolean(result?.configured && !result.panelOpened));
+  const effectiveAgentId = botScoped ? (targetAgentId ?? result?.activeAgentId ?? undefined) : undefined;
+  const selectedRunning = useAgent(botScoped && effectiveAgentId ? effectiveAgentId : "", (agent) => agent.status === "running");
+  const agentRunning = botScoped && effectiveAgentId ? (selectedRunning ?? false) : workspaceRunning;
+  useMarkPanelOpened(workspaceId, directory, Boolean(result?.configured && !result.panelOpened), effectiveAgentId);
   const [narrow, setNarrow] = useState(false);
 
   return (
@@ -80,6 +101,15 @@ function WorkspaceProgress({ theme, workspaceId, host, layout, navigation, openS
         <WhatsNewBanner colors={colors} host={host} />
         <LauncherBanner colors={colors} host={host} />
         <SkillBanner colors={colors} host={host} />
+        {botScoped && result?.sessions?.length ? (
+          <SessionSwitcher
+            colors={colors}
+            workspaceId={workspaceId}
+            sessions={result.sessions}
+            active={effectiveAgentId}
+            focusedAgentId={focusedAgentId ?? undefined}
+          />
+        ) : null}
         {/* Fades in like the dashboard's sections instead of popping in after the spinner. */}
         <Presence show={Boolean(result && !result.configured)}>
           {result && !result.configured ? <EmptyState colors={colors} hostId={host.id} file={result.file} openSettings={openSettings} /> : null}
@@ -87,7 +117,7 @@ function WorkspaceProgress({ theme, workspaceId, host, layout, navigation, openS
         {/* Keyed by run: a new run starts with fresh tabs, pages and dialogs. */}
         {result?.configured ? (
           <DashboardView
-            key={result.dashboard.run?.startedAt ?? "none"}
+            key={`${effectiveAgentId ?? "ws"}:${result.dashboard.run?.startedAt ?? "none"}`}
             colors={colors}
             openSettings={openSettings}
             dashboard={result.dashboard}
@@ -95,6 +125,7 @@ function WorkspaceProgress({ theme, workspaceId, host, layout, navigation, openS
             compact={layout.compact}
             workspaceId={workspaceId}
             workspaceDirectory={result.root}
+            agentId={effectiveAgentId}
             file={result.file}
             navigation={navigation}
           />
@@ -106,20 +137,22 @@ function WorkspaceProgress({ theme, workspaceId, host, layout, navigation, openS
 }
 
 // Once a run exists, opening the panel retires the "Progress" pill for
-// this worktree, now and after restarts.
-function useMarkPanelOpened(workspaceId: string, directory: string | null, needed: boolean) {
+// this worktree, now and after restarts. A bot's chats each retire their own.
+function useMarkPanelOpened(workspaceId: string, directory: string | null, needed: boolean, agentId?: string) {
   const mark = useRpc(markPanelOpened);
-  const sent = useRef(false);
+  const sent = useRef(new Set<string>());
   useEffect(() => {
-    if (!needed || !directory || sent.current) return;
-    sent.current = true;
+    if (!needed || !directory) return;
+    const key = `${workspaceId}:${agentId ?? ""}`;
+    if (sent.current.has(key)) return;
+    sent.current.add(key);
     // Tell the pill only once the file exists, so its next poll agrees.
-    mark({ workspaceId, workspaceDirectory: directory })
-      .then(() => notePanelOpened(workspaceId))
+    mark({ workspaceId, workspaceDirectory: directory, ...(agentId ? { agentId } : {}) })
+      .then(() => notePanelOpened(workspaceId, agentId))
       .catch(() => {
-        sent.current = false;
+        sent.current.delete(key);
       });
-  }, [needed, directory, workspaceId, mark]);
+  }, [needed, directory, workspaceId, agentId, mark]);
 }
 
 // Optical: the 24px button centers on a 20 to 21px title line.
@@ -216,6 +249,7 @@ function DashboardView({
   compact,
   workspaceId,
   workspaceDirectory,
+  agentId,
   file,
   navigation,
   openSettings,
@@ -227,6 +261,8 @@ function DashboardView({
   compact: boolean;
   workspaceId: string;
   workspaceDirectory: string;
+  // The chat in a bot's shared workspace, when the panel shows one.
+  agentId?: string;
   file: string;
   navigation: PluginWorkspacePanelProps["navigation"];
 }) {
@@ -238,7 +274,9 @@ function DashboardView({
   const statusLine = statusLineState(dashboard, liveness);
   // Two columns when opened as a wide tab; one in the narrow Explorer pane.
   const [wide, setWide] = useState(false);
-  const attachmentContext = { workspaceId, workspaceDirectory, navigation };
+  const attachmentContext = { workspaceId, workspaceDirectory, agentId, navigation };
+  // Fold state and the chosen history tab stay per chat, not per shared workspace.
+  const panelKey = agentId ? `${workspaceId}:${agentId}` : workspaceId;
   const [openTicket, setOpenTicket] = useState<string | null>(null);
   return (
     <StaggerRoot>
@@ -366,7 +404,7 @@ function DashboardView({
                   {m.noItems(dashboard.run?.itemLabel ?? "Ticket")}
                 </Text>
               ) : (
-                <TicketList colors={colors} dashboard={dashboard} liveness={liveness} now={now} workspaceId={workspaceId} onOpen={setOpenTicket} />
+                <TicketList colors={colors} dashboard={dashboard} liveness={liveness} now={now} workspaceId={panelKey} onOpen={setOpenTicket} />
               )}
               <TicketDialogs
                 colors={colors}
@@ -386,7 +424,7 @@ function DashboardView({
             {hasHistory ? (
               <HistoryCard
                 colors={colors}
-                workspaceId={workspaceId}
+                workspaceId={panelKey}
                 tabs={[
                   {
                     id: "activity",
@@ -417,6 +455,7 @@ function DashboardView({
                         now={now}
                         workspaceId={workspaceId}
                         workspaceDirectory={workspaceDirectory}
+                        agentId={agentId}
                         navigation={navigation}
                       />
                     ),

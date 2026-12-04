@@ -2,6 +2,7 @@ import { type PluginButtonContentProps, useComposers, useWorkspace } from "@getp
 import { Icon, ScrollView } from "@getpaseo/plugin/client/ui";
 import React, { useEffect, useRef, useState } from "react";
 import { Text, View } from "react-native";
+import { isBotDirectory } from "../shared/bot-scope";
 import type { Dashboard } from "../shared/dashboard";
 import { useDashboard } from "./dashboard-query";
 import { PressScale } from "./motion";
@@ -37,7 +38,9 @@ export function AttentionPopover(props: PluginButtonContentProps & { openPanel()
   const touch = layout.compact || layout.platform !== "web";
   useFocusComposerOnClose(props.context === "agent" ? props.agentId : null, touch ? null : m.needsYou);
   const directory = useWorkspace(workspaceId, (workspace) => workspace.directory);
-  const query = useDashboard(host.id, workspaceId, directory);
+  // A bot's chats share a workspace, so the popover reads the chat it opened from.
+  const agentId = isBotDirectory(directory) && props.context === "agent" ? props.agentId : undefined;
+  const query = useDashboard(host.id, workspaceId, directory, agentId);
   const dashboard = query.data?.configured ? query.data.dashboard : null;
   // Stored paths are relative to the worktree root, which can sit above the workspace directory.
   const root = query.data?.root ?? directory ?? "";
@@ -49,6 +52,7 @@ export function AttentionPopover(props: PluginButtonContentProps & { openPanel()
   const opener = useAttachmentOpener({
     workspaceId,
     workspaceDirectory: root,
+    agentId,
     onPreview: (attachment) => setPreviewing({ attachment, group: galleryFiles(group.current) }),
   });
   return (
@@ -58,6 +62,7 @@ export function AttentionPopover(props: PluginButtonContentProps & { openPanel()
           colors={colors}
           dashboard={dashboard}
           workspaceId={workspaceId}
+          agentId={agentId}
           root={root}
           compact={layout.compact}
           touch={touch}
@@ -82,7 +87,7 @@ export function AttentionPopover(props: PluginButtonContentProps & { openPanel()
         colors={colors}
         now={Date.now()}
         onClose={() => setPreviewing(null)}
-        context={{ workspaceId, workspaceDirectory: root }}
+        context={{ workspaceId, workspaceDirectory: root, agentId }}
         root={previewing ? { kind: "preview", ...previewing, fullScreen: false } : null}
       />
       <View style={{ paddingTop: touch ? 12 : 8, borderTopWidth: 1, borderTopColor: colors.border }}>
@@ -181,6 +186,7 @@ export function AttentionList({
   colors,
   dashboard,
   workspaceId,
+  agentId,
   root,
   compact,
   touch,
@@ -192,6 +198,8 @@ export function AttentionList({
   colors: Colors;
   dashboard: Dashboard;
   workspaceId: string;
+  // The chat in a bot's shared workspace, when the popover opened from one.
+  agentId?: string;
   // The worktree root the attachments' paths are relative to.
   root: string;
   compact: boolean;
@@ -202,7 +210,9 @@ export function AttentionList({
   onOpenAttachment(attachment: Attachment, group: Attachment[]): void;
 }) {
   const { messages: m } = useProgressLanguage();
-  const [shownId, setShownId] = useState(() => shownQuestions.get(workspaceId));
+  // Each chat remembers its own question, so two chats' Q1s don't step on each other.
+  const sessionKey = `${workspaceId}:${agentId ?? ""}`;
+  const [shownId, setShownId] = useState(() => shownQuestions.get(sessionKey));
   // Sent while the popover is open, before the dashboard shows the answer as given.
   const sent = useRef(new Set<string>());
   const now = Date.now();
@@ -215,10 +225,10 @@ export function AttentionList({
     return <Text style={{ color: colors.foregroundMuted, fontSize: 12, lineHeight: 18 }}>{m.nothingNeedsYou}</Text>;
   }
   const show = (target: Question) => {
-    shownQuestions.set(workspaceId, target.id);
+    shownQuestions.set(sessionKey, target.id);
     setShownId(target.id);
   };
-  const advancePast = (handled: Question) => shownQuestions.set(workspaceId, (open[index + 1] ?? handled).id);
+  const advancePast = (handled: Question) => shownQuestions.set(sessionKey, (open[index + 1] ?? handled).id);
   // The next question no answer has gone out or is queued for: after this one, then from the top.
   // A held answer never went out, so its question still waits, as in `ChoiceButtons`.
   const answered = (other: Question) => other.given?.state === "sent" || other.given?.state === "queued" || sent.current.has(other.id);
@@ -262,6 +272,7 @@ export function AttentionList({
               now={now}
               root={root}
               workspaceId={workspaceId}
+              agentId={agentId}
               onSurface1={onSurface1}
               onOpenAttachment={onOpenAttachment}
               // With another question waiting, a send steps to it and the popover stays open.

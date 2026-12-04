@@ -12,7 +12,13 @@ import { TicketStoryView } from "./ticket-dialog";
 import { ProgressLanguageProvider } from "./language";
 
 type Colors = PluginWorkspacePanelProps["theme"]["colors"];
-type AttachmentContext = { workspaceId: string; workspaceDirectory: string; navigation?: PluginWorkspacePanelProps["navigation"] };
+type AttachmentContext = {
+  workspaceId: string;
+  workspaceDirectory: string;
+  navigation?: PluginWorkspacePanelProps["navigation"];
+  // The chat in a bot's shared workspace, so its files and answers stay its own.
+  agentId?: string;
+};
 
 // What the dialog is showing. A preview keeps the files beside it for Previous and Next,
 // and whether its image fills the window. `leftFullScreen` puts focus back on the
@@ -124,6 +130,7 @@ export function StackedDialog({
                 attachment={preview.attachment}
                 workspaceId={context.workspaceId}
                 workspaceDirectory={context.workspaceDirectory}
+                agentId={context.agentId}
                 onOpenOnHost={() => {
                   onClose();
                   void opener.openOnHost(preview.attachment);
@@ -170,6 +177,7 @@ export function StackedDialog({
                     now={now}
                     root={context.workspaceDirectory}
                     workspaceId={context.workspaceId}
+                    agentId={context.agentId}
                     onCopy={(letter) => {
                       void copy(question, letter);
                       onClose();

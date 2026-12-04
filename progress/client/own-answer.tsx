@@ -16,6 +16,8 @@ interface OwnAnswerProps {
   button: ButtonFill;
   question: Question;
   workspaceId: string;
+  // The chat in a bot's shared workspace; the question's own agent when absent.
+  agentId?: string;
   // The worktree root, where the question's progress is kept.
   root: string;
   onCopy(answer: string): void;
@@ -32,15 +34,15 @@ export function draftKey(workspaceId: string, question: Question): string {
 
 // A text field under the choices, for an answer none of them fits.
 export function OwnAnswer(props: OwnAnswerProps) {
-  const { agentId, id } = props.question;
-  return agentId && plainQuestionId(id) ? <OwnAnswerFor {...props} agentId={agentId} /> : <OwnAnswerField {...props} />;
+  const { agentId: asker, id } = props.question;
+  return asker && plainQuestionId(id) ? <OwnAnswerFor {...props} asker={asker} /> : <OwnAnswerField {...props} />;
 }
 
 // Send when the agent that asked can be reached from this workspace; see SendOrCopy.
-function OwnAnswerFor({ agentId, ...props }: OwnAnswerProps & { agentId: string }) {
-  const { question, workspaceId, root, onSent } = props;
-  const { send } = useSendAnswer({ workspaceId, root });
-  const here = useAgent(agentId, (agent) => agent.workspaceId === workspaceId);
+function OwnAnswerFor({ asker, ...props }: OwnAnswerProps & { asker: string }) {
+  const { question, workspaceId, root, agentId, onSent } = props;
+  const { send } = useSendAnswer({ workspaceId, root, agentId });
+  const here = useAgent(asker, (agent) => agent.workspaceId === workspaceId);
   if (!here) return <OwnAnswerField {...props} />;
   return (
     <OwnAnswerField

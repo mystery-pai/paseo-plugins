@@ -1,33 +1,48 @@
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import { createHash } from "node:crypto";
+import { isBotDirectory } from "../shared/bot-scope.ts";
 import { hasTicketsAndAllSettled, type Dashboard } from "../shared/dashboard.ts";
+import { parseWorkspaceId } from "../shared/workspace.ts";
 import type { AttentionResult, DashboardResult, RunState } from "../shared/rpc.ts";
 import { type AnswerQueue, withAnswers } from "./answers.ts";
-import { markPanelOpened, readProgress } from "./progress-file.ts";
+import { markPanelOpened, readProgress, readSessions } from "./progress-file.ts";
 import { findRoot, panelDashboardAt } from "./paths.ts";
 import { historyFolder, inGitRepo, listFolders, setHistoryFolder } from "./store.ts";
 
 const versions = new WeakMap<Dashboard, { key: string; version: string }>();
 
-export async function handleMarkPanelOpened(input: { workspaceId: string; workspaceDirectory: string }, _context: PluginHandlerContext) {
-  await markPanelOpened(panelDashboardAt(input).root);
+export async function handleMarkPanelOpened(input: { workspaceId: string; workspaceDirectory: string; agentId?: string }, _context: PluginHandlerContext) {
+  await markPanelOpened(panelDashboardAt(input));
   return {};
 }
 
 // The panel polls with the version it already has; when nothing it shows has
 // changed, the reply is just "unchanged" instead of the whole dashboard again.
 export async function handleGetDashboard(
-  input: { workspaceId: string; workspaceDirectory: string; since?: string },
+  input: { workspaceId: string; workspaceDirectory: string; since?: string; agentId?: string },
   context: PluginHandlerContext,
   answers?: AnswerQueue,
 ): Promise<DashboardResult | { unchanged: true; version: string }> {
   answers?.capture(context.paseo);
-  const at = panelDashboardAt(input);
-  const { file, ...result } = await readProgress(at);
+  const root = findRoot(input.workspaceDirectory);
+  // A bot's shared workspace keeps every chat in one file, so the panel reads
+  // one chat at a time; every other workspace keeps reading the whole file.
+  const sessionScoped = isBotDirectory(root);
+  const now = new Date();
+  const workspace = parseWorkspaceId(input.workspaceId);
+  const sessions = sessionScoped ? await readSessions({ root, workspace }, now) : undefined;
+  // A caller that names a chat gets that chat even before it has written
+  // anything, so the panel never falls back to another chat's run.
+  const activeAgentId = sessionScoped ? input.agentId?.trim() || sessions?.[0]?.agentId || null : null;
+  const at = { root, workspace, session: activeAgentId };
+  const { file, ...result } = await readProgress(at, now);
   const savedTo = await historyFolder(at.root);
   const inRepo = await inGitRepo(at.root);
   const answered = withAnswers(result.dashboard, at, answers);
-  const key = JSON.stringify([result.panelOpened, file, savedTo, inRepo, answered.key]);
+  // Other workspaces keep the version they had: their cache key stays the same.
+  const key = sessionScoped
+    ? JSON.stringify([result.panelOpened, file, savedTo, inRepo, answered.key, true, activeAgentId, sessions])
+    : JSON.stringify([result.panelOpened, file, savedTo, inRepo, answered.key]);
   let cached = versions.get(result.dashboard);
   if (!cached || cached.key !== key) {
     cached = {
@@ -39,11 +54,16 @@ export async function handleGetDashboard(
     versions.set(result.dashboard, cached);
   }
   const { version } = cached;
-  return input.since === version ? { unchanged: true, version } : { ...result, dashboard: answered.dashboard, file, savedTo, inRepo, root: at.root, version };
+  if (input.since === version) return { unchanged: true, version };
+  const answer = { ...result, dashboard: answered.dashboard, file, savedTo, inRepo, root: at.root, version };
+  return sessionScoped ? { ...answer, sessionScoped: true, activeAgentId, sessions } : answer;
 }
 
 // Just what a message-box pill needs, so polling every workspace stays small.
-export async function handleGetAttention(input: { workspaceId: string; workspaceDirectory: string }, _context: PluginHandlerContext): Promise<AttentionResult> {
+export async function handleGetAttention(
+  input: { workspaceId: string; workspaceDirectory: string; agentId?: string },
+  _context: PluginHandlerContext,
+): Promise<AttentionResult> {
   const { configured, dashboard, panelOpened } = await readProgress(panelDashboardAt(input));
   return {
     configured,

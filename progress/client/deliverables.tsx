@@ -40,6 +40,7 @@ export function DeliverablesList({
   now,
   workspaceId,
   workspaceDirectory,
+  agentId,
   navigation,
 }: {
   colors: Colors;
@@ -47,11 +48,13 @@ export function DeliverablesList({
   deliverables: Deliverable[];
   workspaceId: string;
   workspaceDirectory: string;
+  // The chat in a bot's shared workspace, so its files stay its own.
+  agentId?: string;
   navigation: Navigation;
 }) {
   const { messages: m, locale } = useProgressLanguage();
   const [previewing, setPreviewing] = useState<Attachment | null>(null);
-  const { open, copyPath } = useAttachmentOpener({ workspaceId, workspaceDirectory, navigation, onPreview: setPreviewing });
+  const { open, copyPath } = useAttachmentOpener({ workspaceId, workspaceDirectory, agentId, navigation, onPreview: setPreviewing });
   const paged = usePaged(deliverables);
   return (
     <View>
@@ -129,7 +132,7 @@ export function DeliverablesList({
         colors={colors}
         now={now}
         onClose={() => setPreviewing(null)}
-        context={{ workspaceId, workspaceDirectory, navigation }}
+        context={{ workspaceId, workspaceDirectory, agentId, navigation }}
         root={previewing ? { kind: "preview", attachment: previewing, group: galleryFiles(deliverables.map(deliverableAttachment)), fullScreen: false } : null}
       />
     </View>

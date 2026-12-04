@@ -19,7 +19,13 @@ import { WriteUp } from "./write-up";
 import { useProgressLanguage } from "./language";
 
 type Colors = PluginWorkspacePanelProps["theme"]["colors"];
-type AttachmentContext = { workspaceId: string; workspaceDirectory: string; navigation?: PluginWorkspacePanelProps["navigation"] };
+type AttachmentContext = {
+  workspaceId: string;
+  workspaceDirectory: string;
+  navigation?: PluginWorkspacePanelProps["navigation"];
+  // The chat in a bot's shared workspace, so its files stay its own.
+  agentId?: string;
+};
 
 // A ticket's story, opened from its row: where its time went, and what came out
 // of it. Its questions and previews open in the same dialog (see StackedDialog).
@@ -126,6 +132,7 @@ export function TicketStoryView({
                 source={source}
                 workspaceId={context.workspaceId}
                 workspaceDirectory={context.workspaceDirectory}
+                agentId={context.agentId}
                 onOpen={onOpenAttachment}
               />
             ),
@@ -228,7 +235,7 @@ export function TicketStoryView({
         ]
       : []),
   ];
-  const tabKey = `${context.workspaceId}:${ticket.id}`;
+  const tabKey = `${context.workspaceId}:${context.agentId ?? ""}:${ticket.id}`;
   const [chosen, setChosen] = useState<StoryTab | undefined>(() => storyTabs.get(tabKey));
   const current = tabs.find((entry) => entry.id === chosen) ?? tabs[0];
   const choose = (id: StoryTab) => {

@@ -48,6 +48,8 @@ export interface AttachmentContext {
   workspaceId: string;
   workspaceDirectory: string;
   navigation?: PluginWorkspacePanelProps["navigation"];
+  // The chat in a bot's shared workspace, so its files and answers stay its own.
+  agentId?: string;
 }
 
 export function QuestionsSection({
@@ -242,6 +244,7 @@ export function QuestionView({
   now,
   root,
   workspaceId,
+  agentId,
   onCopy,
   onSent,
   onOpenAttachment,
@@ -253,6 +256,7 @@ export function QuestionView({
   // The worktree root the attachments' paths are relative to.
   root: string;
   workspaceId: string;
+  agentId?: string;
   onCopy(answer: string): void;
   onSent(): void;
   onOpenAttachment(attachment: Attachment, group: Attachment[]): void;
@@ -271,6 +275,7 @@ export function QuestionView({
         now={now}
         root={root}
         workspaceId={workspaceId}
+        agentId={agentId}
         onSurface1
         onCopy={onCopy}
         onSent={onSent}
@@ -331,6 +336,7 @@ export function QuestionDetail({
   now,
   root,
   workspaceId,
+  agentId,
   onCopy,
   onSent,
   onOpenAttachment,
@@ -341,6 +347,7 @@ export function QuestionDetail({
   now: number;
   root: string;
   workspaceId: string;
+  agentId?: string;
   onCopy(answer: string): void;
   // A choice went out to the agent that asked.
   onSent(): void;
@@ -382,6 +389,7 @@ export function QuestionDetail({
                 question={question}
                 letter={option.letter}
                 workspaceId={workspaceId}
+                agentId={agentId}
                 root={root}
                 onCopy={() => onCopy(option.letter)}
                 onSent={onSent}
@@ -397,12 +405,15 @@ export function QuestionDetail({
           button={button}
           question={question}
           workspaceId={workspaceId}
+          agentId={agentId}
           root={root}
           onCopy={onCopy}
           onSent={onSent}
         />
       ) : null}
-      {!question.answer && question.given ? <GivenAnswerRow colors={colors} button={button} question={question} workspaceId={workspaceId} root={root} /> : null}
+      {!question.answer && question.given ? (
+        <GivenAnswerRow colors={colors} button={button} question={question} workspaceId={workspaceId} agentId={agentId} root={root} />
+      ) : null}
       {question.background ? <Markdown>{question.background}</Markdown> : null}
       <AttachmentList colors={colors} attachments={questionAttachments(question)} root={root} onOpen={onOpenAttachment} />
       <Text style={{ color: colors.foregroundMuted, fontSize: 11, lineHeight: 16 }}>
@@ -420,6 +431,7 @@ type AnswerButtonsProps = {
   question: Question;
   letter: string;
   workspaceId: string;
+  agentId?: string;
   root: string;
   onCopy(): void;
   onSent(): void;
@@ -428,17 +440,17 @@ type AnswerButtonsProps = {
 // Send when the agent that asked can be reached from Paseo, Copy otherwise.
 function AnswerButtons(props: AnswerButtonsProps) {
   const { question, letter } = props;
-  if (question.agentId && answerMessage(question, { choice: letter })) return <SendOrCopy {...props} agentId={question.agentId} />;
+  if (question.agentId && answerMessage(question, { choice: letter })) return <SendOrCopy {...props} asker={question.agentId} />;
   return <CopyChoice {...props} />;
 }
 
-function SendOrCopy({ agentId, ...props }: AnswerButtonsProps & { agentId: string }) {
-  const { colors, button, question, letter, workspaceId, root, onSent } = props;
+function SendOrCopy({ asker, ...props }: AnswerButtonsProps & { asker: string }) {
+  const { colors, button, question, letter, workspaceId, agentId, root, onSent } = props;
   const { messages: m } = useProgressLanguage();
-  const { send } = useSendAnswer({ workspaceId, root });
+  const { send } = useSendAnswer({ workspaceId, root, agentId });
   // Only an agent in this workspace: the progress file names the agent, and
   // another workspace's agent has no business with this answer.
-  const here = useAgent(agentId, (agent) => agent.workspaceId === workspaceId);
+  const here = useAgent(asker, (agent) => agent.workspaceId === workspaceId);
   if (!here) return <CopyChoice {...props} />;
   const given = question.given && sameAnswer(question.given.answer, { choice: letter }) ? question.given.state : undefined;
   const done = given === "sent" || given === "queued";
